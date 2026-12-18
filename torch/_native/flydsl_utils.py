@@ -139,6 +139,19 @@ def _resolve_rocm_arch(device_index: int) -> str | None:
     return _get_flydsl_device_arch(device_index)
 
 
+# RDNA3/3.5 targets; the native FlyDSL kernels run them in wave32.
+GFX11_ARCHES = (
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1103",
+    "gfx1150",
+    "gfx1151",
+    "gfx1152",
+    "gfx1153",
+)
+
+
 @functools.cache
 def _is_supported_arch(device_index: int, supported_arches: tuple[str, ...]) -> bool:
     """Whether a device architecture is supported by a FlyDSL operator."""
