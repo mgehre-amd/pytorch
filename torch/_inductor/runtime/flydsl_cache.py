@@ -9,14 +9,16 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from torch._inductor.runtime.cache_dir_utils import cache_dir
+from torch._native.flydsl.compile_lock import FLYDSL_COMPILE_LOCK
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 
-# Serialize cold compiles process-wide; warm cache hits bypass this lock.
-_compiled_cache_lock = threading.Lock()
+# Serialize cold compiles process-wide, shared with the native FlyDSL ops since
+# both set FlyDSL's env vars; warm cache hits bypass this lock.
+_compiled_cache_lock = FLYDSL_COMPILE_LOCK
 
 
 class LazyFlyDSLLauncher:

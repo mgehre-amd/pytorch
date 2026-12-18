@@ -1,6 +1,8 @@
 # Owner(s): ["module: dsl-native-ops"]
 
+import os
 import unittest
+from unittest.mock import patch
 
 import torch
 import torch.backends.python_native as pn
@@ -234,6 +236,31 @@ class TestFlyDSLTopK(TestCase):
                     self._assert_topk_matches_aten(x, k, largest=largest)
         # One radix compile per `largest`, so the FlyDSL kernel ran.
         self.assertEqual(topk_cache_info(kernel).misses, misses + 2)
+
+    @parametrize("k", (8, 65))
+    def test_compiles_for_device_arch_when_flydsl_detects_another(self, k: int):
+        # Without rocm_agent_enumerator on PATH, FlyDSL's own detection falls
+        # back to gfx942; the kernel must still be built for the device.
+        import flydsl.runtime.device as flydsl_device
+
+        from torch._native.ops.topk.flydsl_kernels import topk_cache_info
+
+        device_arch = fu._resolve_rocm_arch(torch.cuda.current_device())
+        wrong_arch = "gfx950" if device_arch == "gfx942" else "gfx942"
+        n = _test_n(k)
+        kernel = _expected_kernel(k, n)
+        x = make_tensor((_test_m(k), n), device="cuda", dtype=torch.float32)
+        env = dict(os.environ)
+        env.pop("FLYDSL_GPU_ARCH", None)
+        env.pop("HSA_OVERRIDE_GFX_VERSION", None)
+        env.pop("ARCH", None)
+        misses = topk_cache_info(kernel).misses
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(flydsl_device, "_arch_from_hardware", return_value=wrong_arch),
+        ):
+            self._assert_topk_matches_aten(x, k)
+        self.assertEqual(topk_cache_info(kernel).misses, misses + 1)
 
     def test_register_correctness_with_odd_rows(self):
         # Register kernel packs two rows per CTA; odd M leaves a tail

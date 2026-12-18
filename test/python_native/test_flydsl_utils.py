@@ -1,11 +1,13 @@
 # Owner(s): ["module: dsl-native-ops"]
 
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
 from torch._native import flydsl_utils
+from torch._native.flydsl.compile_lock import FLYDSL_COMPILE_LOCK
 from torch._vendor.packaging.version import Version
 from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
@@ -96,6 +98,41 @@ class TestFlyDSLArchResolution(TestCase):
         self.assertEqual(self._resolve(flydsl_arch="gfx950"), "gfx942")
         flydsl_utils._resolve_rocm_arch.cache_clear()
         self.assertEqual(self._resolve(flydsl_arch="gfx950"), "gfx950")
+
+
+class TestFlyDSLCompileTarget(TestCase):
+    def test_sets_and_restores_unset_env(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FLYDSL_GPU_ARCH", None)
+            with flydsl_utils.compile_target("gfx1151"):
+                self.assertEqual(os.environ["FLYDSL_GPU_ARCH"], "gfx1151")
+            self.assertNotIn("FLYDSL_GPU_ARCH", os.environ)
+
+    def test_restores_previous_value_on_error(self):
+        with patch.dict(os.environ, {"FLYDSL_GPU_ARCH": "gfx942"}):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                with flydsl_utils.compile_target("gfx950"):
+                    self.assertEqual(os.environ["FLYDSL_GPU_ARCH"], "gfx950")
+                    raise RuntimeError("boom")
+            self.assertEqual(os.environ["FLYDSL_GPU_ARCH"], "gfx942")
+
+    def test_none_leaves_env_alone(self):
+        with patch.dict(os.environ, {"FLYDSL_GPU_ARCH": "gfx942"}):
+            with flydsl_utils.compile_target(None):
+                self.assertEqual(os.environ["FLYDSL_GPU_ARCH"], "gfx942")
+
+    def test_holds_lock_shared_with_inductor(self):
+        from torch._inductor.runtime.flydsl_cache import _compiled_cache_lock
+
+        self.assertIs(_compiled_cache_lock, FLYDSL_COMPILE_LOCK)
+        acquired = []
+        with flydsl_utils.compile_target("gfx950"):
+            t = threading.Thread(
+                target=lambda: acquired.append(FLYDSL_COMPILE_LOCK.acquire(False))
+            )
+            t.start()
+            t.join()
+        self.assertEqual(acquired, [False])
 
 
 class TestFlyDSLSharedPredicates(TestCase):

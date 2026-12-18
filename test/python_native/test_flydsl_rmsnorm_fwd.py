@@ -1,6 +1,8 @@
 # Owner(s): ["module: dsl-native-ops"]
 
+import os
 import unittest
+from unittest.mock import patch
 
 import torch
 import torch.backends.python_native as pn
@@ -219,6 +221,39 @@ class TestFlyDSLRMSNorm(TestCase):
         self.assertEqual(info.misses, 1)
         self.assertGreaterEqual(info.hits, 1)
         self.assertEqual(info.currsize, 1)
+
+    def test_compiles_for_device_arch_when_flydsl_detects_another(self):
+        # Without rocm_agent_enumerator on PATH, FlyDSL's own detection falls
+        # back to gfx942; the kernel must still be built for the device.
+        import flydsl.runtime.device as flydsl_device
+
+        from torch._native import flydsl_utils as fu
+        from torch._native.ops.norm.flydsl_rmsnorm_fwd import (
+            clear_rmsnorm_caches,
+            rmsnorm_cache_info,
+            rmsnorm_fwd,
+        )
+
+        clear_rmsnorm_caches()
+        device_arch = fu._resolve_rocm_arch(torch.cuda.current_device())
+        wrong_arch = "gfx950" if device_arch == "gfx942" else "gfx942"
+        x, weight = self._make_inputs(16, 4096, torch.bfloat16)
+        with pn.flydsl.disabled():
+            ref, ref_rstd = torch.ops.aten._fused_rms_norm(x, [4096], weight, EPS)
+
+        env = dict(os.environ)
+        env.pop("FLYDSL_GPU_ARCH", None)
+        env.pop("HSA_OVERRIDE_GFX_VERSION", None)
+        env.pop("ARCH", None)
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(flydsl_device, "_arch_from_hardware", return_value=wrong_arch),
+        ):
+            out, rstd = rmsnorm_fwd(x, [4096], weight, EPS)
+            self.assertNotIn("FLYDSL_GPU_ARCH", os.environ)
+        self.assertEqual(rmsnorm_cache_info()["fwd"].misses, 1)
+        self.assertEqual(out, ref)
+        self.assertEqual(rstd, ref_rstd)
 
     @unittest.skipIf(torch.cuda.device_count() < 2, "needs two CUDA devices")
     def test_each_device_gets_its_own_specialization(self):

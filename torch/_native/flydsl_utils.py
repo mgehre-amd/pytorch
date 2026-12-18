@@ -1,8 +1,10 @@
 """Runtime and dispatcher helpers for optional FlyDSL native operators."""
 
+import contextlib
 import functools
 import logging
 import sys
+from collections.abc import Iterator
 from os import environ as _environ
 from typing import cast
 
@@ -16,6 +18,7 @@ from .common_utils import (
     check_native_version_skip,
 )
 from .dsl_registry import dsl_registry, DSLModuleProtocol
+from .flydsl.compile_lock import FLYDSL_COMPILE_LOCK
 from .registry import (
     _OpCondFn,
     _OpImplFn,
@@ -121,7 +124,9 @@ def _resolve_rocm_arch(device_index: int) -> str | None:
     FLYDSL_GPU_ARCH wins, then HSA_OVERRIDE_GFX_VERSION, then the device's
     cached gcnArchName. The normalized result is cached per device.
     """
-    env = _environ.get("FLYDSL_GPU_ARCH")
+    # compile_target sets FLYDSL_GPU_ARCH for one device while holding the lock.
+    with FLYDSL_COMPILE_LOCK:
+        env = _environ.get("FLYDSL_GPU_ARCH")
     if env:
         return env.split(":", 1)[0]
 
@@ -137,6 +142,31 @@ def _resolve_rocm_arch(device_index: int) -> str | None:
                 log.debug("Ignoring invalid HSA_OVERRIDE_GFX_VERSION=%s", hsa)
 
     return _get_flydsl_device_arch(device_index)
+
+
+@contextlib.contextmanager
+def compile_target(arch: str | None) -> Iterator[None]:
+    """Make FlyDSL compile for ``arch`` instead of detecting its own target.
+
+    FlyDSL finds its target with ``rocm_agent_enumerator`` and silently falls
+    back to gfx942 when that fails, e.g. when a venv's python runs without the
+    venv's ``bin`` on PATH. The kernel then fails to load and the op returns
+    garbage. Wrap the whole compile helper: FlyDSL also reads the target when
+    a ``@flyc.jit`` function is created.
+    """
+    if arch is None:
+        yield
+        return
+    with FLYDSL_COMPILE_LOCK:
+        old = _environ.get("FLYDSL_GPU_ARCH")
+        _environ["FLYDSL_GPU_ARCH"] = arch
+        try:
+            yield
+        finally:
+            if old is None:
+                _environ.pop("FLYDSL_GPU_ARCH", None)
+            else:
+                _environ["FLYDSL_GPU_ARCH"] = old
 
 
 @functools.cache
